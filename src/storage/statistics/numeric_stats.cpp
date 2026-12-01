@@ -376,6 +376,13 @@ template <class T>
 static bool ZeroSignsMatch(const BaseStatistics &stats) {
 	auto min = NumericStats::GetMinUnsafe<T>(stats);
 	auto max = NumericStats::GetMaxUnsafe<T>(stats);
+	// NaNs compare equal, but a constant segment is rebuilt from the minimum.
+	// Mixed signs must stay uncompressed so -NaN is not replaced by +NaN.
+	if (std::isnan(min) && std::isnan(max)) {
+		return std::signbit(min) == std::signbit(max);
+	}
+	// -0.0 == 0.0, so a zero range is only constant if both bounds have the same sign.
+	// Empty stats have a NaN minimum and a non-NaN maximum; min != 0 keeps those constant.
 	return min != T(0) || std::signbit(min) == std::signbit(max);
 }
 

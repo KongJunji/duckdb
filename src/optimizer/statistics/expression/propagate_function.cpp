@@ -9,6 +9,8 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 
+#include <cmath>
+
 namespace duckdb {
 
 namespace {
@@ -43,18 +45,29 @@ bool HoldsNegativeInfinity(const Value &lo, const Value &hi) {
 	}
 }
 
+// NaN == NaN and -0.0 == 0.0, but the sign bit changes CAST(... AS VARCHAR) and signbit().
+// A constant may be inferred only when every value those functions can see is the same.
+template <class T>
+bool FloatingBoundsAreExactConstant(T lo, T hi) {
+	if (std::isnan(lo) || std::isnan(hi)) {
+		return std::isnan(lo) && std::isnan(hi) && std::signbit(lo) == std::signbit(hi);
+	}
+	// Zeros compare equal. Keep the previous rule and do not infer a constant for them:
+	// the sign is handled by storage statistics, and a single bound does not name it.
+	return lo == hi && lo != T(0);
+}
+
 // Equal bounds need not imply identical inputs for certain types, so we skip this optimization for those values.
-// Floating-point bounds only lose information for the sign of zero.
-bool CanInferConstantFromNumericBounds(const Value &value) {
-	switch (value.type().InternalType()) {
+bool CanInferConstantFromNumericBounds(const Value &min, const Value &max) {
+	switch (min.type().InternalType()) {
 	case PhysicalType::FLOAT:
-		return value.GetValue<float>() != 0.0F;
+		return FloatingBoundsAreExactConstant(min.GetValue<float>(), max.GetValue<float>());
 	case PhysicalType::DOUBLE:
-		return value.GetValue<double>() != 0.0;
+		return FloatingBoundsAreExactConstant(min.GetValue<double>(), max.GetValue<double>());
 	case PhysicalType::INTERVAL:
 		return false;
 	default:
-		return true;
+		return min == max;
 	}
 }
 
@@ -70,7 +83,7 @@ bool TryInferConstantBounds(const BaseStatistics &stats, Value &constant) {
 	if (stats.GetStatsType() == StatisticsType::NUMERIC_STATS && NumericStats::HasMinMax(stats)) {
 		auto min = NumericStats::Min(stats);
 		auto max = NumericStats::Max(stats);
-		if (min != max || !CanInferConstantFromNumericBounds(min)) {
+		if (!CanInferConstantFromNumericBounds(min, max)) {
 			return false;
 		}
 		constant = std::move(min);

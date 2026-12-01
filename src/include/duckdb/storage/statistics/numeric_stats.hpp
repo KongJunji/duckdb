@@ -92,6 +92,34 @@ struct NumericStats {
 
 	template <class T>
 	static inline void UpdateValue(const T &new_value, T &min, T &max) {
+		if constexpr (std::is_floating_point_v<T>) {
+			// NaN == NaN in DuckDB, but the sign bit is observable (CAST to VARCHAR, signbit).
+			// Empty stats use +NaN as a min sentinel. Without this branch a column of only -NaN
+			// keeps that sentinel, IsConstant succeeds, and constant segments are rebuilt as +NaN.
+			if (std::isnan(new_value)) {
+				const bool min_was_nan = std::isnan(min);
+				const bool max_was_nan = std::isnan(max);
+				if (min_was_nan && !max_was_nan) {
+					min = new_value;
+					max = new_value;
+					return;
+				}
+				if (min_was_nan && max_was_nan) {
+					if (std::signbit(min) == std::signbit(max) && std::signbit(new_value) != std::signbit(min)) {
+						// Both signs occur. Keep them apart so the segment is not treated as constant.
+						if (std::signbit(new_value)) {
+							min = new_value;
+						} else {
+							max = new_value;
+						}
+					}
+					return;
+				}
+				// Finite values are already present. NaN sorts above them, so it is the max.
+				max = new_value;
+				return;
+			}
+		}
 		min = Min::Operation(new_value, min);
 		max = Max::Operation(new_value, max);
 		if constexpr (std::is_floating_point_v<T>) {

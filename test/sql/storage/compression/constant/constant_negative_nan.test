@@ -1,0 +1,89 @@
+# name: test/sql/storage/compression/constant/constant_negative_nan.test
+# description: Constant compression and statistics must keep the sign of NaN
+# group: [constant]
+
+require no_alternative_verify
+
+load {TEST_DIR}/constant_negative_nan.db
+
+# -NaN and NaN compare equal, so a mix of them must not be stored as a constant segment
+statement ok
+CREATE TABLE mixed_nan(id INTEGER, v DOUBLE, vf FLOAT);
+
+statement ok
+INSERT INTO mixed_nan VALUES (1, '-NaN', '-NaN'), (2, 'NaN', 'NaN');
+
+# all -NaN or all NaN can still use constant compression, and the sign must survive
+statement ok
+CREATE TABLE neg_nan AS SELECT '-NaN'::DOUBLE AS v, '-NaN'::FLOAT AS vf FROM range(3);
+
+statement ok
+CREATE TABLE pos_nan AS SELECT 'NaN'::DOUBLE AS v, 'NaN'::FLOAT AS vf FROM range(3);
+
+# the comparison is folded from column statistics; the folded constant has to keep the sign
+query IIII
+SELECT v::VARCHAR, v::VARCHAR = '-nan', signbit(v), signbit(vf) FROM neg_nan LIMIT 1;
+----
+-nan	true	true	true
+
+query IIII
+SELECT v::VARCHAR, v::VARCHAR = 'nan', signbit(v), signbit(vf) FROM pos_nan LIMIT 1;
+----
+nan	true	false	false
+
+statement ok
+SET disabled_optimizers = 'statistics_propagation';
+
+query IIII
+SELECT v::VARCHAR, v::VARCHAR = '-nan', signbit(v), signbit(vf) FROM neg_nan LIMIT 1;
+----
+-nan	true	true	true
+
+statement ok
+RESET disabled_optimizers;
+
+statement ok
+checkpoint;
+
+query I
+SELECT DISTINCT compression = 'Constant' FROM pragma_storage_info('mixed_nan') WHERE column_name IN ('v', 'vf') AND segment_type IN ('DOUBLE', 'FLOAT');
+----
+false
+
+query I
+SELECT DISTINCT compression FROM pragma_storage_info('neg_nan') WHERE segment_type IN ('DOUBLE', 'FLOAT');
+----
+Constant
+
+query I
+SELECT DISTINCT compression FROM pragma_storage_info('pos_nan') WHERE segment_type IN ('DOUBLE', 'FLOAT');
+----
+Constant
+
+loop i 0 2
+
+query III
+SELECT id, signbit(v), signbit(vf) FROM mixed_nan ORDER BY id;
+----
+1	true	true
+2	false	false
+
+query II
+SELECT DISTINCT v::VARCHAR = '-nan', signbit(v) FROM neg_nan;
+----
+true	true
+
+query II
+SELECT DISTINCT v::VARCHAR = 'nan', signbit(v) FROM pos_nan;
+----
+true	false
+
+query IIII
+SELECT id, v::VARCHAR, signbit(v), signbit(vf) FROM mixed_nan ORDER BY id;
+----
+1	-nan	true	true
+2	nan	false	false
+
+restart
+
+endloop
